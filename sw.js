@@ -1,4 +1,4 @@
-const CACHE = 'jingxiao-ipad-shell-v3';
+const CACHE = 'jingxiao-ipad-shell-v4';
 const FILES = [
   './',
   './index.html',
