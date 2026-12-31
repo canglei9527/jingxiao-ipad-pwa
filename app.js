@@ -113,25 +113,66 @@
     renderWorkspace(book);
   }
 
+  let pageIndex;
+
+  function eachReaderLine(text, visit) {
+    let start = 0;
+    const breaks = /\r\n?|\n/g;
+    while (true) {
+      const newline = breaks.exec(text);
+      const end = newline ? newline.index : text.length;
+      while (end - start > 3000) {
+        let next = start + 3000;
+        if (/[\uDC00-\uDFFF]/.test(text[next])) next--;
+        visit(start, next);
+        start = next;
+      }
+      visit(start, end);
+      if (!newline) break;
+      start = breaks.lastIndex;
+    }
+  }
+
+  function readerPage(text, requestedPage) {
+    // Keep only page offsets for the active text, not every line of the book.
+    if (!pageIndex || pageIndex.text !== text) {
+      const starts = [];
+      let count = 0;
+      eachReaderLine(text, start => {
+        if (count++ % PAGE_LINES === 0) starts.push(start);
+      });
+      pageIndex = { text, starts };
+    }
+    const { starts } = pageIndex;
+    const page = Math.max(0, Math.min(Math.floor(requestedPage) || 0, starts.length - 1));
+    let body = text.slice(starts[page], starts[page + 1]);
+    if (page + 1 < starts.length) body = body.replace(/(?:\r\n?|\n)$/, '');
+    const pageLines = [];
+    eachReaderLine(body, (start, end) => pageLines.push(body.slice(start, end)));
+    return { page, pageCount: starts.length, pageLines };
+  }
+
+  function editedText(book, value) {
+    // Textareas normalize line endings even when nothing was edited.
+    if (!book.text.includes('\r')) return value;
+    if (book.text.replace(/\r\n?/g, '\n') === value) return book.text;
+    const ending = book.text.match(/\r\n?|\n/)?.[0] || '\n';
+    return value.replaceAll('\n', ending);
+  }
+
   function renderWorkspace(book) {
+    if (!book || state.mode === 'edit') pageIndex = null;
     if (!book) {
       workspace.innerHTML = `<div class="welcome"><div class="welcome-mark" aria-hidden="true">校</div><h2>书和数据，都留在 iPad 本机</h2><p>导入 TXT 后即可离线阅读、全文检索、手工修订并导出。没有电脑服务，也不会把书稿上传到网络。</p><button class="primary-button" data-action="import">＋ 选择本地 TXT</button><p class="privacy-note">建议定期导出备份；清除 Safari 网站数据可能删除本机书库。</p></div>`;
       return;
     }
     if (state.mode === 'edit') {
-      workspace.innerHTML = `<div class="work-head"><div class="work-title"><h2>${escapeHtml(book.title)}</h2><small>本机手工精校 · 保存后自动保留在书架</small></div><div class="work-actions"><button class="secondary-button" data-action="shelf">书架</button><button class="secondary-button" data-action="back-reader">返回阅读</button></div></div><div class="editor"><div class="replace-tools"><input id="findText" type="search" placeholder="查找文字"><input id="replaceText" type="text" placeholder="替换为"><button class="secondary-button" data-action="replace">替换全部</button></div><textarea id="editorText" aria-label="编辑书籍正文" spellcheck="false"></textarea><div class="editor-footer"><span>仅保存到本机。需要跨设备时请先导出文件。</span><div><button class="secondary-button" data-action="cancel-edit">取消</button><button class="primary-button" data-action="save-edit">保存修订</button></div></div></div>`;
+      workspace.innerHTML = `<div class="work-head"><div class="work-title"><h2>${escapeHtml(book.title)}</h2><small>本机手工精校 · 保存后自动保留在书架</small></div><div class="work-actions"><button class="secondary-button" data-action="shelf">书架</button><button class="secondary-button" data-action="back-reader">返回阅读</button></div></div><div class="editor"><div class="replace-tools"><input id="findText" type="search" aria-label="查找文字" placeholder="查找文字"><input id="replaceText" type="text" aria-label="替换为，留空即删除" placeholder="替换为（留空删除）"><button class="secondary-button" data-action="replace">替换全部</button></div><textarea id="editorText" aria-label="编辑书籍正文" spellcheck="false"></textarea><div class="editor-footer"><span>仅保存到本机。需要跨设备时请先导出文件。</span><div><button class="secondary-button" data-action="cancel-edit">取消</button><button class="primary-button" data-action="save-edit">保存修订</button></div></div></div>`;
       document.getElementById('editorText').value = book.text;
       return;
     }
-    const lines = book.text.split(/\r?\n/).flatMap(line => {
-      if (line.length <= 3000) return [line];
-      const chunks = [];
-      for (let offset = 0; offset < line.length; offset += 3000) chunks.push(line.slice(offset, offset + 3000));
-      return chunks;
-    });
-    const pageCount = Math.max(1, Math.ceil(lines.length / PAGE_LINES));
-    state.page = Math.min(state.page, pageCount - 1);
-    const pageLines = lines.slice(state.page * PAGE_LINES, (state.page + 1) * PAGE_LINES);
+    const { page, pageCount, pageLines } = readerPage(book.text, state.page);
+    state.page = page;
     const content = pageLines.map(line => line ? `<p>${escapeHtml(line)}</p>` : '<p class="blank-line" aria-hidden="true"></p>').join('');
     workspace.innerHTML = `<div class="work-head"><div class="work-title"><h2>${escapeHtml(book.title)}</h2><small>最近保存 ${dateLabel(book.updatedAt)} · 保存在本机</small></div><div class="work-actions"><button class="secondary-button" data-action="shelf">书架</button><button class="secondary-button" data-action="edit">✎ 编辑</button><button class="secondary-button" data-action="export">导出 TXT</button><button class="danger-button" data-action="delete">删除</button></div></div><div class="reader-tools"><span>第 ${state.page + 1} / ${pageCount} 页</span><div><button data-action="font-down" aria-label="缩小字号">A−</button> <button data-action="font-up" aria-label="放大字号">A＋</button></div></div><article class="reader-body" style="font-size:${state.fontSize}px">${content || '<p>这本书暂时没有正文。</p>'}</article><nav class="pager" aria-label="阅读翻页"><button data-action="prev" ${state.page === 0 ? 'disabled' : ''}>上一页</button><span>${state.page + 1} / ${pageCount}</span><button data-action="next" ${state.page + 1 >= pageCount ? 'disabled' : ''}>下一页</button></nav>`;
     workspace.scrollTop = 0;
@@ -167,8 +208,7 @@
       });
       return;
     }
-    const blob = new Blob([book.text], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(file);
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
@@ -215,7 +255,7 @@
     if (state.mode !== 'edit') return true;
     const editor = document.getElementById('editorText');
     const book = activeBook();
-    return !editor || !book || editor.value === book.text || window.confirm('放弃尚未保存的修订吗？');
+    return !editor || !book || editedText(book, editor.value) === book.text || window.confirm('放弃尚未保存的修订吗？');
   }
 
   async function act(action, button) {
@@ -260,7 +300,7 @@
         state.mode = 'reader'; renderWorkspace(book);
         break;
       case 'save-edit': {
-        const text = document.getElementById('editorText').value;
+        const text = editedText(book, document.getElementById('editorText').value);
         await saveBook({ ...book, text, updatedAt: Date.now() });
         state.mode = 'reader';
         await refreshBooks();
@@ -271,10 +311,16 @@
         const find = document.getElementById('findText').value;
         if (!find) return showToast('先输入要查找的文字');
         const editor = document.getElementById('editorText');
-        const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const matches = editor.value.match(new RegExp(escaped, 'g')) || [];
-        editor.value = editor.value.replace(new RegExp(escaped, 'g'), document.getElementById('replaceText').value);
-        showToast(`已替换 ${matches.length} 处`);
+        const replacement = document.getElementById('replaceText').value;
+        const text = editor.value;
+        if (find === replacement) return showToast('查找与替换文字相同');
+        let count = 0;
+        for (let at = text.indexOf(find); at !== -1; at = text.indexOf(find, at + find.length)) count++;
+        if (!count) return showToast('没有找到匹配文字');
+        if ((count > 1 || !replacement) && !window.confirm(`确定${replacement ? "替换" : "删除"}全部 ${count} 处匹配文字吗？`)) break;
+        // Double each dollar sign so replacement patterns such as $& remain literal.
+        editor.value = text.replaceAll(find, replacement.replaceAll('$', '$$$$'));
+        showToast(`已替换 ${count} 处，保存修订后生效`);
         break;
       }
       case 'prev':
